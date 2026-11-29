@@ -25,16 +25,19 @@ pub fn parse_args(arg: &str) -> Result<ControlGroup, String> {
     }
 
     let mut seen_letters = HashSet::new();
-    let mut uppercased = Vec::with_capacity(LETTERS_PER_GROUP);
-    for c in &letters {
-        let upper = c.to_ascii_uppercase();
-        if !seen_letters.insert(upper) {
-            return Err(format!(
-                "La touche '{upper}' est utilisée plusieurs fois. Chaque touche ne doit contrôler qu'une seule direction."
-            ));
-        }
-        uppercased.push(upper);
-    }
+    let uppercased: Vec<char> = letters
+        .iter()
+        .map(|c| {
+            let upper = c.to_ascii_uppercase();
+            if seen_letters.insert(upper) {
+                Ok(upper)
+            } else {
+                Err(format!(
+                    "La touche '{upper}' est utilisée plusieurs fois. Chaque touche ne doit contrôler qu'une seule direction."
+                ))
+            }
+        })
+        .collect::<Result<_, _>>()?;
 
     // `unwrap` sûr : `uppercased.len() == LETTERS_PER_GROUP`, vérifié plus haut.
     Ok(uppercased.try_into().unwrap())

@@ -8,13 +8,11 @@ use crate::direction::Direction;
 /// Construit la table "touche → direction" à partir du groupe de touches
 /// déjà validé par `config::parse_args`, pour notre seul carré local.
 pub fn build_bindings(group: &ControlGroup) -> HashMap<Key, Direction> {
-    let mut bindings = HashMap::new();
-
-    for (letter, direction) in group.iter().zip(Direction::ALL.iter()) {
-        bindings.insert(char_to_key(*letter), *direction);
-    }
-
-    bindings
+    group
+        .iter()
+        .zip(Direction::ALL.iter())
+        .map(|(letter, direction)| (char_to_key(*letter), *direction))
+        .collect()
 }
 
 /// Interprète `key` : renvoie la direction associée, si cette touche fait

@@ -92,12 +92,7 @@ fn edge_for(a: Vec2, b: Vec2, winding: f64) -> Option<Edge> {
 fn expand(simplex: [Vec2; 3], support: impl Fn(Vec2) -> Vec2) -> RawPenetration {
     let winding = signed_area(&simplex);
 
-    let mut edges = BinaryHeap::new();
-    for i in 0..3 {
-        if let Some(edge) = edge_for(simplex[i], simplex[(i + 1) % 3], winding) {
-            edges.push(edge);
-        }
-    }
+    let mut edges: BinaryHeap<Edge> = (0..3).filter_map(|i| edge_for(simplex[i], simplex[(i + 1) % 3], winding)).collect();
 
     for _ in 0..EPA_MAX_ITERATIONS {
         let Some(closest) = edges.pop() else {
@@ -130,13 +125,13 @@ fn expand(simplex: [Vec2; 3], support: impl Fn(Vec2) -> Vec2) -> RawPenetration 
 /// Deux fois l'aire signée (formule du lacet) : positive en sens anti-horaire. Seul le signe compte ici.
 fn signed_area(polytope: &[Vec2]) -> f64 {
     let len = polytope.len();
-    let mut area = 0.0;
-    for i in 0..len {
-        let a = polytope[i];
-        let b = polytope[(i + 1) % len];
-        area += a.x * b.y - b.x * a.y;
-    }
-    area
+    (0..len)
+        .map(|i| {
+            let a = polytope[i];
+            let b = polytope[(i + 1) % len];
+            a.x * b.y - b.x * a.y
+        })
+        .sum()
 }
 
 #[cfg(test)]
