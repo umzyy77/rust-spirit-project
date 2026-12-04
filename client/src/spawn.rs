@@ -6,15 +6,10 @@ use crate::network::NetEvent;
 use crate::shapes::Rect;
 use common::{Position, SIZE};
 
-/// Couleurs attribuées aux carrés réseau, par `id % COLORS.len()`.
-const COLORS: [Color; 6] = [
-    [0.90, 0.25, 0.25, 1.0], // rouge
-    [0.25, 0.55, 0.90, 1.0], // bleu
-    [0.30, 0.80, 0.35, 1.0], // vert
-    [0.95, 0.75, 0.20, 1.0], // jaune
-    [0.70, 0.35, 0.85, 1.0], // violet
-    [0.95, 0.55, 0.20, 1.0], // orange
-];
+/// Notre carré, vu de notre propre écran.
+const LOCAL_COLOR: Color = [0.25, 0.55, 0.90, 1.0]; // bleu
+/// N'importe quel autre joueur, vu de notre propre écran.
+const REMOTE_COLOR: Color = [0.90, 0.25, 0.25, 1.0]; // rouge
 
 /// Construit les entités connues à la connexion : notre carré (`local_id`)
 /// en premier (indice `0`, celui que `entities[0]` et les touches
@@ -37,7 +32,8 @@ pub fn build_networked_entities(
 
     for &(id, position) in ordered {
         let shape = Box::new(Rect { width: SIZE, height: SIZE });
-        entities.push(Entity::new(position.x(), position.y(), shape, COLORS[id % COLORS.len()]));
+        let color = if id == local_id { LOCAL_COLOR } else { REMOTE_COLOR };
+        entities.push(Entity::new(position.x(), position.y(), shape, color));
         ids.push(id);
         interpolations.push(Interpolation::at(position));
     }
@@ -66,7 +62,7 @@ pub fn sync_with_server(
             Some(index) => interpolations[index].retarget(position),
             None => {
                 let shape = Box::new(Rect { width: SIZE, height: SIZE });
-                entities.push(Entity::new(position.x(), position.y(), shape, COLORS[id % COLORS.len()]));
+                entities.push(Entity::new(position.x(), position.y(), shape, REMOTE_COLOR));
                 ids.push(id);
                 interpolations.push(Interpolation::at(position));
             }
