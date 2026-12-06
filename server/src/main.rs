@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::process;
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,9 +16,23 @@ struct Square {
     last_seen: Instant,
 }
 
-/// Carrés partagés entre tous les clients connectés, derrière un seul `Mutex`.
+/// Carrés partagés entre tous les clients connectés, derrière un `RwLock` :
+/// plusieurs `LIST` (lecture seule) peuvent avancer en même temps, un `MOVE`
+/// (écriture) les exclut tous le temps de son passage.
 /// `None` = slot libre (client déconnecté ou expiré).
-type Squares = Arc<Mutex<Vec<Option<Square>>>>;
+type Squares = Arc<RwLock<Vec<Option<Square>>>>;
+
+/// Clone de chaque socket client encore ouvert, pour pouvoir toutes les
+/// fermer (`shutdown`) à l'arrêt du serveur — c'est le seul moyen de
+/// débloquer une lecture en cours sur un thread qu'on ne peut pas interrompre
+/// autrement. Jamais purgée (une entrée pour un client déjà parti ne gêne
+/// pas : la fermer à nouveau échoue silencieusement) ; ça ne gêne pas ici,
+/// le serveur ne vit pas assez longtemps pour que ça pèse en mémoire.
+type Sockets = Arc<Mutex<Vec<TcpStream>>>;
+
+/// Thread de chaque client connecté, pour attendre sa fin proprement à
+/// l'arrêt (plutôt que de tuer le process pendant qu'un thread écrit encore).
+type Workers = Arc<Mutex<Vec<thread::JoinHandle<()>>>>;
 
 const ADDRESS: &str = "127.0.0.1:7878";
 
@@ -37,12 +52,36 @@ fn main() {
     let listener = TcpListener::bind(ADDRESS).expect("impossible d'ouvrir le port");
     println!("Serveur en ecoute sur {ADDRESS}");
 
-    run(listener, Arc::new(Mutex::new(Vec::new())));
+    let squares: Squares = Arc::new(RwLock::new(Vec::new()));
+    let sockets: Sockets = Arc::new(Mutex::new(Vec::new()));
+    let workers: Workers = Arc::new(Mutex::new(Vec::new()));
+
+    {
+        let sockets = Arc::clone(&sockets);
+        let workers = Arc::clone(&workers);
+        ctrlc::set_handler(move || {
+            println!("\nArret demande (Ctrl+C) : fermeture des connexions...");
+
+            for socket in sockets.lock().unwrap().drain(..) {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+
+            for worker in workers.lock().unwrap().drain(..) {
+                let _ = worker.join();
+            }
+
+            println!("Serveur arrete proprement.");
+            process::exit(0);
+        })
+        .expect("impossible d'installer le gestionnaire Ctrl+C");
+    }
+
+    run(listener, squares, sockets, workers);
 }
 
 /// Boucle d'acceptation : un thread par client connecté, tous partageant
 /// `squares`, plus un thread de nettoyage des clients inactifs (`reap_stale_clients`).
-fn run(listener: TcpListener, squares: Squares) {
+fn run(listener: TcpListener, squares: Squares, sockets: Sockets, workers: Workers) {
     thread::spawn({
         let squares = Arc::clone(&squares);
         move || reap_stale_clients(squares)
@@ -62,13 +101,18 @@ fn run(listener: TcpListener, squares: Squares) {
             eprintln!("Impossible de desactiver Nagle : {err}");
         }
 
-        if squares.lock().unwrap().iter().flatten().count() >= MAX_PLAYERS {
+        if squares.read().unwrap().iter().flatten().count() >= MAX_PLAYERS {
             eprintln!("Serveur plein (max {MAX_PLAYERS} joueurs) : connexion refusee.");
             continue; // `stream` est abandonné ici, ce qui ferme la connexion
         }
 
+        if let Ok(clone) = stream.try_clone() {
+            sockets.lock().unwrap().push(clone);
+        }
+
         let squares = Arc::clone(&squares);
-        thread::spawn(move || handle_client(stream, squares));
+        let handle = thread::spawn(move || handle_client(stream, squares));
+        workers.lock().unwrap().push(handle);
     }
 }
 
@@ -79,7 +123,7 @@ fn reap_stale_clients(squares: Squares) {
     loop {
         thread::sleep(REAP_INTERVAL);
 
-        let mut squares = squares.lock().unwrap();
+        let mut squares = squares.write().unwrap();
         for slot in squares.iter_mut() {
             slot.take_if(|square| square.last_seen.elapsed() > CLIENT_TIMEOUT);
         }
@@ -147,7 +191,7 @@ fn resolve_collisions(mut candidate: Position, others: &[Position]) -> Position 
 /// apparaître dans `LIST`.
 fn handle_client(mut stream: TcpStream, squares: Squares) {
     let id = {
-        let mut squares = squares.lock().unwrap();
+        let mut squares = squares.write().unwrap();
         let existing: Vec<Position> = squares.iter().flatten().map(|square| square.position).collect();
         let position = pick_spawn_position(&existing);
         squares.push(Some(Square { position, last_seen: Instant::now() }));
@@ -170,7 +214,7 @@ fn handle_client(mut stream: TcpStream, squares: Squares) {
         }
     }
 
-    squares.lock().unwrap()[id] = None;
+    squares.write().unwrap()[id] = None;
     println!("Client {id} deconnecte.");
 }
 
@@ -178,7 +222,7 @@ fn handle_client(mut stream: TcpStream, squares: Squares) {
 /// (message mal formé irrécupérable ou écriture réseau échouée).
 fn handle_message(line: &str, id: usize, squares: &Squares, stream: &mut TcpStream) -> bool {
     // Un message, quel qu'il soit, prouve que le client est toujours là.
-    if let Some(square) = squares.lock().unwrap()[id].as_mut() {
+    if let Some(square) = squares.write().unwrap()[id].as_mut() {
         square.last_seen = Instant::now();
     }
 
@@ -194,7 +238,7 @@ fn handle_message(line: &str, id: usize, squares: &Squares, stream: &mut TcpStre
             };
 
             let resolved = {
-                let mut squares = squares.lock().unwrap();
+                let mut squares = squares.write().unwrap();
                 let others: Vec<Position> = squares
                     .iter()
                     .enumerate()
@@ -210,7 +254,7 @@ fn handle_message(line: &str, id: usize, squares: &Squares, stream: &mut TcpStre
             writeln!(stream, "POS {} {}", resolved.x(), resolved.y()).is_ok()
         }
         Some("LIST") => {
-            let snapshot: Vec<Option<Square>> = squares.lock().unwrap().clone();
+            let snapshot: Vec<Option<Square>> = squares.read().unwrap().clone();
 
             for (other_id, slot) in snapshot.iter().enumerate() {
                 let Some(square) = slot else { continue };
@@ -234,7 +278,10 @@ mod tests {
     fn start_server() -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || run(listener, Arc::new(Mutex::new(Vec::new()))));
+        let squares = Arc::new(RwLock::new(Vec::new()));
+        let sockets = Arc::new(Mutex::new(Vec::new()));
+        let workers = Arc::new(Mutex::new(Vec::new()));
+        thread::spawn(move || run(listener, squares, sockets, workers));
         address
     }
 

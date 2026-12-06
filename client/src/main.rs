@@ -44,23 +44,14 @@ fn main() {
         process::exit(1);
     });
 
-    let (mut entities, mut ids, mut interpolations) = spawn::build_networked_entities(connection.id(), &squares);
+    let mut world = spawn::build_networked_entities(connection.id(), &squares);
     let bindings = controls::build_bindings(&group);
 
     let mut window: PistonWindow = WindowSettings::new("Squares", [WIDTH as u32, HEIGHT as u32])
         .build()
         .unwrap();
 
-    let (commands, events) = network::spawn(connection);
+    let network = network::spawn(connection);
 
-    gameloop::run(
-        &mut window,
-        &mut entities,
-        &mut ids,
-        &mut interpolations,
-        &bindings,
-        (WIDTH, HEIGHT),
-        &commands,
-        &events,
-    );
+    gameloop::run(&mut window, &mut world, &bindings, (WIDTH, HEIGHT), &network);
 }

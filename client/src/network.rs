@@ -109,8 +109,15 @@ pub enum NetEvent {
     List(Vec<(usize, Position)>),
 }
 
+/// Poignée vers le thread réseau : `commands` pour lui parler, `events` pour
+/// relever ses réponses (non bloquant).
+pub struct NetworkHandle {
+    pub commands: Sender<Command>,
+    pub events: Receiver<NetEvent>,
+}
+
 /// Thread dédié aux appels réseau bloquants, pour ne jamais geler le rendu.
-pub fn spawn(mut connection: Connection) -> (Sender<Command>, Receiver<NetEvent>) {
+pub fn spawn(mut connection: Connection) -> NetworkHandle {
     let (command_tx, command_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
 
@@ -135,5 +142,5 @@ pub fn spawn(mut connection: Connection) -> (Sender<Command>, Receiver<NetEvent>
         }
     });
 
-    (command_tx, event_rx)
+    NetworkHandle { commands: command_tx, events: event_rx }
 }
